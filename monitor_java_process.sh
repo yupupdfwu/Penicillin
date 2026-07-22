@@ -4,10 +4,10 @@
 # Java Process Monitor Script
 # Description: Monitor Java process CPU, Memory, and OOM-related metrics
 # Author: System Monitor
-# Version: 1.1
+# Version: 1.2
 ################################################################################
 
-set -e
+# Removed 'set -e' to allow graceful error handling instead of immediate exit
 
 # Default values
 INTERVAL=60
@@ -118,7 +118,10 @@ parse_arguments() {
 ################################################################################
 init_output_folder() {
     if [[ ! -d "$OUTPUT_FOLDER" ]]; then
-        mkdir -p "$OUTPUT_FOLDER"
+        mkdir -p "$OUTPUT_FOLDER" || {
+            echo "[ERROR] Failed to create output folder: $OUTPUT_FOLDER"
+            return 1
+        }
         echo "[INFO] Created output folder: $OUTPUT_FOLDER"
     fi
 }
@@ -157,7 +160,7 @@ EOF
 # Function: Get current Unix timestamp
 ################################################################################
 get_unix_timestamp() {
-    date +%s
+    date +%s 2>/dev/null || echo "0"
 }
 
 ################################################################################
@@ -186,7 +189,7 @@ create_or_rotate_csv() {
     if [[ -z "$CURRENT_CSV_FILE" ]] || should_rotate_csv; then
         CURRENT_CSV_FILE=$(generate_csv_filename)
         CSV_CREATION_TIME=$(get_unix_timestamp)
-        write_csv_header "$CURRENT_CSV_FILE"
+        write_csv_header "$CURRENT_CSV_FILE" || return 1
         echo "[INFO] Created/Rotated CSV file: $CURRENT_CSV_FILE"
     fi
 }
@@ -214,8 +217,8 @@ get_memory_info() {
 # Function: Get total system memory in KB
 ################################################################################
 get_total_system_memory() {
-    local total_mem=$(grep MemTotal /proc/meminfo | awk '{print $2}')
-    echo "$total_mem"
+    local total_mem=$(grep MemTotal /proc/meminfo 2>/dev/null | awk '{print $2}')
+    echo "${total_mem:-0}"
 }
 
 ################################################################################
@@ -223,7 +226,7 @@ get_total_system_memory() {
 ################################################################################
 get_thread_count() {
     if [[ -f "/proc/${TARGET_PID}/status" ]]; then
-        grep "Threads:" "/proc/${TARGET_PID}/status" | awk '{print $2}'
+        grep "Threads:" "/proc/${TARGET_PID}/status" 2>/dev/null | awk '{print $2}' || echo "0"
     else
         echo "0"
     fi
@@ -268,7 +271,7 @@ get_java_heap_info() {
 ################################################################################
 get_process_status() {
     if [[ -f "/proc/${TARGET_PID}/status" ]]; then
-        grep "State:" "/proc/${TARGET_PID}/status" | awk '{print $2}' | head -1
+        grep "State:" "/proc/${TARGET_PID}/status" 2>/dev/null | awk '{print $2}' | head -1 || echo "Unknown"
     else
         echo "Unknown"
     fi
@@ -286,8 +289,12 @@ calculate_oom_likelihood() {
     # Validate inputs
     if [[ -z "$mem_percent" ]] || [[ -z "$heap_percent" ]]; then
         echo "0"
-        return
+        return 0
     fi
+    
+    # Replace empty or zero values
+    mem_percent=${mem_percent:-0}
+    heap_percent=${heap_percent:-0}
     
     # Calculate OOM likelihood based on memory percentage
     # Score range: 0-100
@@ -314,7 +321,7 @@ collect_and_log_metrics() {
     fi
     
     # Create or rotate CSV as needed
-    create_or_rotate_csv
+    create_or_rotate_csv || return 1
     
     # Collect metrics
     local timestamp=$(date '+%Y-%m-%d %H:%M:%S')
@@ -323,8 +330,8 @@ collect_and_log_metrics() {
     local rss_kb=$(echo "$memory_info" | awk '{print $1}')
     local vsz_kb=$(echo "$memory_info" | awk '{print $2}')
     local mem_percent=$(echo "$memory_info" | awk '{print $3}')
-    local rss_mb=$(echo "scale=2; $rss_kb / 1024" | bc 2>/dev/null || echo "0")
-    local vsz_mb=$(echo "scale=2; $vsz_kb / 1024" | bc 2>/dev/null || echo "0")
+    local rss_mb=$(echo "scale=2; ${rss_kb:-0} / 1024" | bc 2>/dev/null || echo "0")
+    local vsz_mb=$(echo "scale=2; ${vsz_kb:-0} / 1024" | bc 2>/dev/null || echo "0")
     
     local thread_count=$(get_thread_count)
     local fd_count=$(get_fd_count)
@@ -334,18 +341,22 @@ collect_and_log_metrics() {
     local heap_used_mb=$(echo "$heap_info" | awk '{print $2}')
     
     local heap_percent=0
-    if (( $(echo "$heap_max_mb > 0" | bc -l 2>/dev/null || echo "0") )); then
-        heap_percent=$(echo "scale=2; $heap_used_mb / $heap_max_mb * 100" | bc 2>/dev/null || echo "0")
+    if (( $(echo "${heap_max_mb:-0} > 0" | bc -l 2>/dev/null || echo "0") )); then
+        heap_percent=$(echo "scale=2; ${heap_used_mb:-0} / ${heap_max_mb:-1} * 100" | bc 2>/dev/null || echo "0")
     fi
     
     local process_status=$(get_process_status)
     local oom_score=$(calculate_oom_likelihood "$mem_percent" "$heap_percent")
     
     # Append data to CSV
-    echo "$timestamp,$TARGET_PID,$cpu_usage,$rss_mb,$vsz_mb,$mem_percent,$thread_count,$fd_count,$heap_max_mb,$heap_used_mb,$heap_percent,$process_status,$oom_score" >> "$CURRENT_CSV_FILE"
-    
-    # Log to console
-    echo "[$(date '+%Y-%m-%d %H:%M:%S')] PID: $TARGET_PID | CPU: ${cpu_usage}% | RSS: ${rss_mb}MB | MEM%: ${mem_percent}% | THREADS: $thread_count | OOM_SCORE: $oom_score"
+    if echo "$timestamp,$TARGET_PID,$cpu_usage,$rss_mb,$vsz_mb,$mem_percent,$thread_count,$fd_count,$heap_max_mb,$heap_used_mb,$heap_percent,$process_status,$oom_score" >> "$CURRENT_CSV_FILE"; then
+        # Log to console
+        echo "[$(date '+%Y-%m-%d %H:%M:%S')] PID: $TARGET_PID | CPU: ${cpu_usage}% | RSS: ${rss_mb}MB | MEM%: ${mem_percent}% | THREADS: $thread_count | OOM_SCORE: $oom_score"
+        return 0
+    else
+        echo "[ERROR] Failed to write metrics to CSV"
+        return 1
+    fi
 }
 
 ################################################################################
@@ -353,24 +364,26 @@ collect_and_log_metrics() {
 ################################################################################
 purge_old_csv_files() {
     if [[ ! -d "$OUTPUT_FOLDER" ]]; then
-        return
+        return 0
     fi
     
     local purge_timestamp=$(date -d "$PURGE_DAYS days ago" +%s 2>/dev/null || date -v-${PURGE_DAYS}d +%s 2>/dev/null || echo "0")
     
     if [[ "$purge_timestamp" == "0" ]]; then
-        return
+        return 0
     fi
     
     # Find and delete files older than PURGE_DAYS
-    find "$OUTPUT_FOLDER" -name "java_monitor_${TARGET_PID}_*.csv" -type f | while read -r file; do
+    find "$OUTPUT_FOLDER" -name "java_monitor_${TARGET_PID}_*.csv" -type f 2>/dev/null | while read -r file; do
         local file_timestamp=$(stat -c %Y "$file" 2>/dev/null || stat -f %m "$file" 2>/dev/null || echo "0")
         
         if [[ "$file_timestamp" != "0" ]] && [[ $file_timestamp -lt $purge_timestamp ]]; then
-            rm -f "$file"
+            rm -f "$file" 2>/dev/null
             echo "[INFO] Purged old CSV file: $file"
         fi
     done
+    
+    return 0
 }
 
 ################################################################################
@@ -403,7 +416,7 @@ main_loop() {
     while true; do
         if collect_and_log_metrics; then
             # Increment purge counter
-            ((purge_counter++))
+            ((purge_counter++)) || true
             
             # Check for purging every hour
             if [[ $purge_counter -ge $purge_check_interval ]]; then
@@ -411,7 +424,7 @@ main_loop() {
                 purge_counter=0
             fi
         else
-            echo "[ERROR] Failed to collect metrics. Retrying in 10 seconds..."
+            echo "[WARNING] Failed to collect metrics. Retrying in 10 seconds..."
             sleep 10
             continue
         fi
@@ -424,8 +437,8 @@ main_loop() {
 # Main Entry Point
 ################################################################################
 main() {
-    parse_arguments "$@"
-    init_output_folder
+    parse_arguments "$@" || exit 1
+    init_output_folder || exit 1
     main_loop
 }
 
