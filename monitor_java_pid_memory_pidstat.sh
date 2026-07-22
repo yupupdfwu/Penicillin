@@ -174,7 +174,8 @@ write_log_entry() {
     local mem_percent=$4
     local cpu_percent=$5
     local cpu_time=$6
-    local page_faults=$7
+    local minflt=$7
+    local majflt=$8
     
     cat >> "$LOG_FILE" << EOF
 [${timestamp}] ============================================================
@@ -186,7 +187,8 @@ System Memory (from pidstat):
   - Memory Usage:           ${mem_percent}%
   - CPU Usage:              ${cpu_percent}%
   - CPU Time (Total):       ${cpu_time} (HH:MM:SS format)
-  - Page Faults:            ${page_faults}
+  - Minor Page Faults/sec:  ${minflt}
+  - Major Page Faults/sec:  ${majflt}
 
 ============================================================
 
@@ -234,7 +236,7 @@ rotate_logs_if_needed() {
 
 # Function to write CSV header
 write_csv_header() {
-    echo "Timestamp,PID,VSIZE_KB,RSS_KB,Memory%,CPU%,CPU_Time,Page_Faults" > "$CSV_FILE"
+    echo "Timestamp,PID,VSIZE_KB,RSS_KB,Memory%,CPU%,CPU_Time,MinFlt/s,MajFlt/s" > "$CSV_FILE"
 }
 
 # Function to purge logs older than retention days
@@ -270,29 +272,32 @@ while true; do
 
     TIMESTAMP=$(date "+%Y-%m-%d %H:%M:%S")
 
-    # 3. Capture pidstat metrics (one sample)
-    PIDSTAT_OUT=$(pidstat -p $PID 1 1 2>/dev/null | tail -n 1)
+    # 3. Capture pidstat memory metrics with -r option
+    # pidstat -r: Shows memory data (minflt/s, majflt/s, VSIZE, RSS, %MEM)
+    # Format: UID PID minflt/s majflt/s VSIZE RSS %MEM Command
+    PIDSTAT_MEM_OUT=$(pidstat -r -p $PID 1 1 2>/dev/null | tail -n 1)
+    
+    # 4. Capture pidstat CPU metrics (standard output)
+    # Format: UID PID %usr %system %guest %wait %CPU CPU Command
+    PIDSTAT_CPU_OUT=$(pidstat -p $PID 1 1 2>/dev/null | tail -n 1)
 
-    if [ -n "$PIDSTAT_OUT" ]; then
-        # Parse pidstat output
-        # Format: %UID %USER %PID %usr %system %guest %wait %CPU %MEM VSIZE RSS Command
+    if [ -n "$PIDSTAT_MEM_OUT" ] && [ -n "$PIDSTAT_CPU_OUT" ]; then
+        # Parse memory data from pidstat -r output
+        MINFLT=$(echo $PIDSTAT_MEM_OUT | awk '{print $3}')
+        MAJFLT=$(echo $PIDSTAT_MEM_OUT | awk '{print $4}')
+        VSIZE=$(echo $PIDSTAT_MEM_OUT | awk '{print $5}')
+        RSS=$(echo $PIDSTAT_MEM_OUT | awk '{print $6}')
+        MEM_PERCENT=$(echo $PIDSTAT_MEM_OUT | awk '{print $7}')
         
-        CPU_PERCENT=$(echo $PIDSTAT_OUT | awk '{print $9}')
-        MEM_PERCENT=$(echo $PIDSTAT_OUT | awk '{print $10}')
-        VSIZE=$(echo $PIDSTAT_OUT | awk '{print $11}')
-        RSS=$(echo $PIDSTAT_OUT | awk '{print $12}')
+        # Parse CPU data from standard pidstat output
+        CPU_PERCENT=$(echo $PIDSTAT_CPU_OUT | awk '{print $7}')
         
-        # Get detailed info from /proc filesystem
+        # Get CPU time from /proc filesystem
         if [ -f "/proc/$PID/stat" ]; then
             PROC_STAT=$(cat /proc/$PID/stat)
             # Extract utime and stime (in jiffies)
             UTIME=$(echo $PROC_STAT | awk '{print $14}')
             STIME=$(echo $PROC_STAT | awk '{print $15}')
-            
-            # Get page faults (minflt: field 10, majflt: field 12)
-            MINFLT=$(echo $PROC_STAT | awk '{print $10}')
-            MAJFLT=$(echo $PROC_STAT | awk '{print $12}')
-            TOTAL_FAULTS=$((MINFLT + MAJFLT))
             
             # Convert jiffies to seconds (assuming 100 jiffies/sec on most systems)
             TOTAL_SECS=$(( (UTIME + STIME) / 100 ))
@@ -302,17 +307,16 @@ while true; do
             CPU_TIME=$(printf "%02d:%02d:%02d" $CPU_TIME_HOURS $CPU_TIME_MINS $CPU_TIME_SECS)
         else
             CPU_TIME="N/A"
-            TOTAL_FAULTS="N/A"
         fi
 
         # Write to CSV
-        echo "${TIMESTAMP},${PID},${VSIZE},${RSS},${MEM_PERCENT},${CPU_PERCENT},${CPU_TIME},${TOTAL_FAULTS}" >> "$CSV_FILE"
+        echo "${TIMESTAMP},${PID},${VSIZE},${RSS},${MEM_PERCENT},${CPU_PERCENT},${CPU_TIME},${MINFLT},${MAJFLT}" >> "$CSV_FILE"
         
         # Write to formatted log
-        write_log_entry "$TIMESTAMP" "$VSIZE" "$RSS" "$MEM_PERCENT" "$CPU_PERCENT" "$CPU_TIME" "$TOTAL_FAULTS"
+        write_log_entry "$TIMESTAMP" "$VSIZE" "$RSS" "$MEM_PERCENT" "$CPU_PERCENT" "$CPU_TIME" "$MINFLT" "$MAJFLT"
     else
         echo "Error: Failed to retrieve pidstat data for PID $PID"
-        echo "${TIMESTAMP},${PID},N/A,N/A,N/A,N/A,N/A,N/A" >> "$CSV_FILE"
+        echo "${TIMESTAMP},${PID},N/A,N/A,N/A,N/A,N/A,N/A,N/A" >> "$CSV_FILE"
     fi
 
     sleep $INTERVAL
