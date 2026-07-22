@@ -3,7 +3,7 @@
 # ==============================================================================
 # Java Memory Monitor Script (pidstat Version - Simplified)
 # Purpose: Monitor Java process memory and performance metrics using pidstat
-#          Output to CSV and formatted log files with log rotation/purge
+#          Output to CSV file with log rotation/purge
 # ==============================================================================
 
 # Default Configuration: Log rotation and retention settings
@@ -60,19 +60,20 @@ REQUIREMENTS:
 
 OUTPUT FILES:
     - CSV file:  mem_monitor_pidstat_<PID>.csv
-    - Log file:  mem_monitor_pidstat_<PID>.log
     
     Rotated files are archived with timestamp suffix:
     - mem_monitor_pidstat_<PID>_YYYYMMDD_HHMMSS.csv
-    - mem_monitor_pidstat_<PID>_YYYYMMDD_HHMMSS.log
 
 MONITORING METRICS:
-    - Virtual Memory (VSIZE):   Total virtual memory used
-    - Resident Memory (RSS):    Physical memory in RAM
-    - Memory Usage %:           Percentage of system memory
-    - CPU Usage %:              Percentage of CPU used
-    - CPU Time:                 Total CPU time used (HH:MM:SS)
-    - Page Faults:              Total page faults (minor + major)
+    - Timestamp:            Date and time of measurement
+    - PID:                  Process ID
+    - VSIZE_KB:             Virtual memory size in KB
+    - RSS_KB:               Resident Set Size (physical memory) in KB
+    - Memory%:              Memory usage percentage
+    - CPU%:                 CPU usage percentage
+    - CPU_Time:             Total CPU time used (HH:MM:SS)
+    - MinFlt/s:             Minor page faults per second
+    - MajFlt/s:             Major page faults per second
 
 EOF
 }
@@ -149,13 +150,12 @@ if ! command -v pidstat &> /dev/null; then
     exit 1
 fi
 
-# Initialize log files
+# Initialize CSV file
 CSV_FILE="${OUTPUT_DIR}/mem_monitor_pidstat_${PID}.csv"
-LOG_FILE="${OUTPUT_DIR}/mem_monitor_pidstat_${PID}.log"
 ROTATION_MARKER="${OUTPUT_DIR}/.rotation_time_pidstat_${PID}"
 
 echo "╔════════════════════════════════════════════════════════════════╗"
-echo "║ Starting Memory Monitor (pidstat)                             ║"
+echo "║ Starting Memory Monitor (pidstat - CSV Only)                  ║"
 echo "╚════════════════════════════════════════════════════════════════╝"
 echo "Process ID:             $PID"
 echo "Sampling interval:      ${INTERVAL} seconds"
@@ -166,37 +166,8 @@ echo ""
 echo "Press Ctrl+C to stop monitoring."
 echo ""
 
-# Function to write formatted log entry
-write_log_entry() {
-    local timestamp=$1
-    local vsize=$2
-    local rss=$3
-    local mem_percent=$4
-    local cpu_percent=$5
-    local cpu_time=$6
-    local minflt=$7
-    local majflt=$8
-    
-    cat >> "$LOG_FILE" << EOF
-[${timestamp}] ============================================================
-Process ID: ${PID}
-
-System Memory (from pidstat):
-  - Virtual Memory (VSIZE): ${vsize} KB
-  - Resident Memory (RSS):  ${rss} KB
-  - Memory Usage:           ${mem_percent}%
-  - CPU Usage:              ${cpu_percent}%
-  - CPU Time (Total):       ${cpu_time} (HH:MM:SS format)
-  - Minor Page Faults/sec:  ${minflt}
-  - Major Page Faults/sec:  ${majflt}
-
-============================================================
-
-EOF
-}
-
-# Function to rotate logs if needed
-rotate_logs_if_needed() {
+# Function to rotate CSV if needed
+rotate_csv_if_needed() {
     local current_time=$(date +%s)
     local rotation_interval=$((LOG_ROTATION_HOURS * 3600))
     
@@ -209,16 +180,13 @@ rotate_logs_if_needed() {
     local last_rotation=$(cat "$ROTATION_MARKER")
     local time_since_rotation=$((current_time - last_rotation))
     
-    # If rotation interval has passed, rotate logs
+    # If rotation interval has passed, rotate CSV
     if [ $time_since_rotation -ge $rotation_interval ]; then
         local rotation_timestamp=$(date -d @$last_rotation "+%Y%m%d_%H%M%S" 2>/dev/null || date -jf %s $last_rotation "+%Y%m%d_%H%M%S" 2>/dev/null)
         
-        # Rotate CSV and log files
+        # Rotate CSV file
         if [ -f "$CSV_FILE" ]; then
             mv "$CSV_FILE" "${CSV_FILE%.csv}_${rotation_timestamp}.csv"
-        fi
-        if [ -f "$LOG_FILE" ]; then
-            mv "$LOG_FILE" "${LOG_FILE%.log}_${rotation_timestamp}.log"
         fi
         
         # Write CSV header for new file
@@ -227,28 +195,39 @@ rotate_logs_if_needed() {
         # Update rotation marker
         echo "$current_time" > "$ROTATION_MARKER"
         
-        echo "[$(date '+%Y-%m-%d %H:%M:%S')] Log rotation completed. Old logs archived."
+        echo "[$(date '+%Y-%m-%d %H:%M:%S')] CSV rotation completed. Old files archived."
     fi
     
-    # Purge old logs
-    purge_old_logs
+    # Purge old CSV files
+    purge_old_csv
 }
 
-# Function to write CSV header
+# Function to write CSV header with descriptions
 write_csv_header() {
-    echo "Timestamp,PID,VSIZE_KB,RSS_KB,Memory%,CPU%,CPU_Time,MinFlt/s,MajFlt/s" > "$CSV_FILE"
+    cat > "$CSV_FILE" << 'EOF'
+# Timestamp: Date and time of measurement (YYYY-MM-DD HH:MM:SS)
+# PID: Process ID
+# VSIZE_KB: Virtual memory size in kilobytes
+# RSS_KB: Resident Set Size (physical memory in RAM) in kilobytes
+# Memory%: Memory usage as percentage of total system memory
+# CPU%: CPU usage percentage
+# CPU_Time: Total CPU time used in HH:MM:SS format
+# MinFlt/s: Minor page faults per second (resolved from page cache)
+# MajFlt/s: Major page faults per second (resolved from disk)
+Timestamp,PID,VSIZE_KB,RSS_KB,Memory%,CPU%,CPU_Time,MinFlt/s,MajFlt/s
+EOF
 }
 
-# Function to purge logs older than retention days
-purge_old_logs() {
+# Function to purge old CSV files older than retention days
+purge_old_csv() {
     local cutoff_date=$(date -d "$LOG_RETENTION_DAYS days ago" "+%Y%m%d" 2>/dev/null || date -v-${LOG_RETENTION_DAYS}d "+%Y%m%d" 2>/dev/null)
     
-    # Find and remove old rotated logs
+    # Find and remove old rotated CSV files
     find "$OUTPUT_DIR" -type f \( -name "mem_monitor_pidstat_${PID}_*" \) 2>/dev/null | while read file; do
         local file_date=$(stat -c %y "$file" 2>/dev/null | cut -d' ' -f1 | tr -d '-' || stat -f %Sm -t "%Y%m%d" "$file" 2>/dev/null)
         if [ ! -z "$file_date" ] && [ "$file_date" -lt "$cutoff_date" ]; then
             rm -f "$file"
-            echo "[$(date '+%Y-%m-%d %H:%M:%S')] Purged old log: $(basename $file)"
+            echo "[$(date '+%Y-%m-%d %H:%M:%S')] Purged old CSV: $(basename $file)"
         fi
     done
 }
@@ -257,7 +236,7 @@ purge_old_logs() {
 write_csv_header
 
 # Trap Ctrl+C for graceful exit
-trap 'echo ""; echo "Monitoring stopped. Logs saved to ${OUTPUT_DIR}"; exit 0' SIGINT SIGTERM
+trap 'echo ""; echo "Monitoring stopped. CSV saved to ${CSV_FILE}"; exit 0' SIGINT SIGTERM
 
 # Main monitoring loop
 while true; do
@@ -267,8 +246,8 @@ while true; do
         break
     fi
 
-    # 2. Check for log rotation
-    rotate_logs_if_needed
+    # 2. Check for CSV rotation
+    rotate_csv_if_needed
 
     TIMESTAMP=$(date "+%Y-%m-%d %H:%M:%S")
 
@@ -283,6 +262,7 @@ while true; do
 
     if [ -n "$PIDSTAT_MEM_OUT" ] && [ -n "$PIDSTAT_CPU_OUT" ]; then
         # Parse memory data from pidstat -r output
+        # Fields: 1=UID, 2=PID, 3=minflt/s, 4=majflt/s, 5=VSIZE, 6=RSS, 7=%MEM, 8+=Command
         MINFLT=$(echo $PIDSTAT_MEM_OUT | awk '{print $3}')
         MAJFLT=$(echo $PIDSTAT_MEM_OUT | awk '{print $4}')
         VSIZE=$(echo $PIDSTAT_MEM_OUT | awk '{print $5}')
@@ -290,12 +270,13 @@ while true; do
         MEM_PERCENT=$(echo $PIDSTAT_MEM_OUT | awk '{print $7}')
         
         # Parse CPU data from standard pidstat output
+        # Fields: 1=UID, 2=PID, 3=%usr, 4=%system, 5=%guest, 6=%wait, 7=%CPU, 8=CPU, 9+=Command
         CPU_PERCENT=$(echo $PIDSTAT_CPU_OUT | awk '{print $7}')
         
         # Get CPU time from /proc filesystem
         if [ -f "/proc/$PID/stat" ]; then
             PROC_STAT=$(cat /proc/$PID/stat)
-            # Extract utime and stime (in jiffies)
+            # Extract utime (field 14) and stime (field 15) in jiffies
             UTIME=$(echo $PROC_STAT | awk '{print $14}')
             STIME=$(echo $PROC_STAT | awk '{print $15}')
             
@@ -309,11 +290,8 @@ while true; do
             CPU_TIME="N/A"
         fi
 
-        # Write to CSV
+        # Write to CSV (append, skip header lines)
         echo "${TIMESTAMP},${PID},${VSIZE},${RSS},${MEM_PERCENT},${CPU_PERCENT},${CPU_TIME},${MINFLT},${MAJFLT}" >> "$CSV_FILE"
-        
-        # Write to formatted log
-        write_log_entry "$TIMESTAMP" "$VSIZE" "$RSS" "$MEM_PERCENT" "$CPU_PERCENT" "$CPU_TIME" "$MINFLT" "$MAJFLT"
     else
         echo "Error: Failed to retrieve pidstat data for PID $PID"
         echo "${TIMESTAMP},${PID},N/A,N/A,N/A,N/A,N/A,N/A,N/A" >> "$CSV_FILE"
