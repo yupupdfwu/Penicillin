@@ -1,29 +1,131 @@
 #!/bin/bash
 
 # ==============================================================================
-# Java Memory Monitor Script (pidstat Version)
+# Java Memory Monitor Script (pidstat Version - Simplified)
 # Purpose: Monitor Java process memory and performance metrics using pidstat
 #          Output to CSV and formatted log files with log rotation/purge
 # ==============================================================================
 
-# Configuration: Log rotation and retention settings
+# Default Configuration: Log rotation and retention settings
 LOG_ROTATION_HOURS=${LOG_ROTATION_HOURS:-12}      # Rotate logs every 12 hours
 LOG_RETENTION_DAYS=${LOG_RETENTION_DAYS:-7}       # Purge logs older than 7 days
 LOG_DIR=${LOG_DIR:-"./memory_monitor_logs"}       # Log directory
 
-# Check arguments
-if [ "$#" -lt 1 ]; then
-    echo "Usage: $0 <PID> [sampling interval in seconds (default 5)] [output directory (default ./memory_monitor_logs)]"
-    echo "Example: $0 12345 5 ./my_logs"
+# Function to display help
+show_help() {
+    cat << EOF
+╔════════════════════════════════════════════════════════════════════════════╗
+║         Java Memory Monitor Script (pidstat Version)                       ║
+╚════════════════════════════════════════════════════════════════════════════╝
+
+USAGE:
+    $0 [OPTIONS] <PID>
+
+REQUIRED:
+    <PID>                     Process ID of Java application to monitor
+
+OPTIONS:
+    -i, --interval SECONDS    Sampling interval in seconds (default: 5)
+    -o, --output DIR          Output directory (default: ./memory_monitor_logs)
+    -r, --rotation HOURS      Log rotation interval in hours (default: 12)
+    -d, --retention DAYS      Log retention in days (default: 7)
+    -h, --help               Display this help message
+
+EXAMPLES:
+    # Monitor PID 12345 with default settings
+    $0 12345
+
+    # Monitor PID 12345 with 10-second interval and custom output directory
+    $0 -i 10 -o ./my_logs 12345
+
+    # Monitor with 6-hour rotation and 14-day retention
+    $0 -r 6 -d 14 12345
+
+    # Monitor with all custom settings
+    $0 -i 10 -o ./my_logs -r 6 -d 14 12345
+
+ENVIRONMENT VARIABLES:
+    You can also set these environment variables before running:
+    
+    export LOG_ROTATION_HOURS=6      # Rotate logs every 6 hours
+    export LOG_RETENTION_DAYS=14     # Keep logs for 14 days
+    export LOG_DIR=/var/log/monitor  # Set custom log directory
+    $0 12345
+
+REQUIREMENTS:
+    - pidstat command (install sysstat package)
+      Ubuntu/Debian: sudo apt-get install sysstat
+      CentOS/RHEL:   sudo yum install sysstat
+      macOS:         brew install sysstat
+
+OUTPUT FILES:
+    - CSV file:  mem_monitor_pidstat_<PID>.csv
+    - Log file:  mem_monitor_pidstat_<PID>.log
+    
+    Rotated files are archived with timestamp suffix:
+    - mem_monitor_pidstat_<PID>_YYYYMMDD_HHMMSS.csv
+    - mem_monitor_pidstat_<PID>_YYYYMMDD_HHMMSS.log
+
+MONITORING METRICS:
+    - Virtual Memory (VSIZE):   Total virtual memory used
+    - Resident Memory (RSS):    Physical memory in RAM
+    - Memory Usage %:           Percentage of system memory
+    - CPU Usage %:              Percentage of CPU used
+    - CPU Time:                 Total CPU time used (HH:MM:SS)
+    - Page Faults:              Total page faults (minor + major)
+
+EOF
+}
+
+# Parse command line arguments
+INTERVAL=5
+OUTPUT_DIR=""
+PID=""
+
+while [[ $# -gt 0 ]]; do
+    case $1 in
+        -h|--help)
+            show_help
+            exit 0
+            ;;
+        -i|--interval)
+            INTERVAL="$2"
+            shift 2
+            ;;
+        -o|--output)
+            OUTPUT_DIR="$2"
+            shift 2
+            ;;
+        -r|--rotation)
+            LOG_ROTATION_HOURS="$2"
+            shift 2
+            ;;
+        -d|--retention)
+            LOG_RETENTION_DAYS="$2"
+            shift 2
+            ;;
+        -*)
+            echo "Error: Unknown option $1"
+            show_help
+            exit 1
+            ;;
+        *)
+            PID="$1"
+            shift
+            ;;
+    esac
+done
+
+# Check if PID is provided
+if [ -z "$PID" ]; then
+    echo "Error: PID is required"
     echo ""
-    echo "Note: This version uses pidstat for better performance metrics."
-    echo "      Requires: sysstat package (pidstat, jstat commands)"
+    show_help
     exit 1
 fi
 
-PID=$1
-INTERVAL=${2:-5}
-OUTPUT_DIR=${3:-$LOG_DIR}
+# Set OUTPUT_DIR to default if not specified
+OUTPUT_DIR=${OUTPUT_DIR:-$LOG_DIR}
 
 # Ensure output directory exists
 mkdir -p "$OUTPUT_DIR" 2>/dev/null
@@ -47,26 +149,20 @@ if ! command -v pidstat &> /dev/null; then
     exit 1
 fi
 
-# Check if jstat is available (for GC metrics)
-if ! command -v jstat &> /dev/null; then
-    echo "Warning: jstat command not found. GC metrics will be unavailable."
-    echo "         Please ensure JDK bin directory is in PATH."
-    HAS_JSTAT=0
-else
-    HAS_JSTAT=1
-fi
-
 # Initialize log files
 CSV_FILE="${OUTPUT_DIR}/mem_monitor_pidstat_${PID}.csv"
 LOG_FILE="${OUTPUT_DIR}/mem_monitor_pidstat_${PID}.log"
 ROTATION_MARKER="${OUTPUT_DIR}/.rotation_time_pidstat_${PID}"
 
-echo "Starting memory monitor for PID: $PID (using pidstat)"
-echo "Sampling interval: ${INTERVAL} seconds"
-echo "Log rotation interval: ${LOG_ROTATION_HOURS} hours"
-echo "Log retention: ${LOG_RETENTION_DAYS} days"
-echo "Output directory: ${OUTPUT_DIR}"
-echo "GC metrics available: $([ $HAS_JSTAT -eq 1 ] && echo 'Yes' || echo 'No')"
+echo "╔════════════════════════════════════════════════════════════════╗"
+echo "║ Starting Memory Monitor (pidstat)                             ║"
+echo "╚════════════════════════════════════════════════════════════════╝"
+echo "Process ID:             $PID"
+echo "Sampling interval:      ${INTERVAL} seconds"
+echo "Log rotation interval:  ${LOG_ROTATION_HOURS} hours"
+echo "Log retention:          ${LOG_RETENTION_DAYS} days"
+echo "Output directory:       ${OUTPUT_DIR}"
+echo ""
 echo "Press Ctrl+C to stop monitoring."
 echo ""
 
@@ -79,35 +175,7 @@ write_log_entry() {
     local cpu_percent=$5
     local cpu_time=$6
     local page_faults=$7
-    local ygc=$8
-    local fgc=$9
-    local eu=${10}
-    local ec=${11}
-    local ou=${12}
-    local oc=${13}
-    local mu=${14}
-    local mc=${15}
     
-    # Calculate memory percentages for heap
-    local eden_usage="N/A"
-    local old_usage="N/A"
-    local heap_total="N/A"
-    local heap_used="N/A"
-    
-    if [ "$ec" != "N/A" ] && [ "$ec" != "0" ]; then
-        eden_usage=$(echo "scale=1; ($eu / $ec) * 100" | bc 2>/dev/null || echo "N/A")
-    fi
-    
-    if [ "$oc" != "N/A" ] && [ "$oc" != "0" ]; then
-        old_usage=$(echo "scale=1; ($ou / $oc) * 100" | bc 2>/dev/null || echo "N/A")
-    fi
-    
-    if [ "$ec" != "N/A" ] && [ "$oc" != "N/A" ]; then
-        heap_used=$(echo "scale=0; ($eu + $ou) / 1024" | bc 2>/dev/null || echo "N/A")
-        heap_total=$(echo "scale=0; ($ec + $oc) / 1024" | bc 2>/dev/null || echo "N/A")
-    fi
-    
-    # Format log entry
     cat >> "$LOG_FILE" << EOF
 [${timestamp}] ============================================================
 Process ID: ${PID}
@@ -120,25 +188,6 @@ System Memory (from pidstat):
   - CPU Time (Total):       ${cpu_time} (HH:MM:SS format)
   - Page Faults:            ${page_faults}
 
-EOF
-
-    # Add heap memory info if available
-    if [ $HAS_JSTAT -eq 1 ]; then
-        cat >> "$LOG_FILE" << EOF
-JVM Heap Memory (from jstat):
-  - Eden Space:      ${eu} KB / ${ec} KB (${eden_usage}%)
-  - Old Generation:  ${ou} KB / ${oc} KB (${old_usage}%)
-  - Total Heap:      ${heap_used} MB / ${heap_total} MB
-  - Metaspace Used:  ${mu} KB / ${mc} KB
-
-Garbage Collection Events:
-  - Young GC Count:  ${ygc}
-  - Full GC Count:   ${fgc}
-
-EOF
-    fi
-
-    cat >> "$LOG_FILE" << EOF
 ============================================================
 
 EOF
@@ -185,11 +234,7 @@ rotate_logs_if_needed() {
 
 # Function to write CSV header
 write_csv_header() {
-    if [ $HAS_JSTAT -eq 1 ]; then
-        echo "Timestamp,PID,VSIZE_KB,RSS_KB,Memory%,CPU%,CPU_Time,Page_Faults,YGC,FGC,EU_KB,EC_KB,OU_KB,OC_KB,MU_KB,MC_KB" > "$CSV_FILE"
-    else
-        echo "Timestamp,PID,VSIZE_KB,RSS_KB,Memory%,CPU%,CPU_Time,Page_Faults" > "$CSV_FILE"
-    fi
+    echo "Timestamp,PID,VSIZE_KB,RSS_KB,Memory%,CPU%,CPU_Time,Page_Faults" > "$CSV_FILE"
 }
 
 # Function to purge logs older than retention days
@@ -225,14 +270,12 @@ while true; do
 
     TIMESTAMP=$(date "+%Y-%m-%d %H:%M:%S")
 
-    # 3. Capture pidstat metrics (one sample, no average)
-    # pidstat -p <PID> <interval> <count>
+    # 3. Capture pidstat metrics (one sample)
     PIDSTAT_OUT=$(pidstat -p $PID 1 1 2>/dev/null | tail -n 1)
 
     if [ -n "$PIDSTAT_OUT" ]; then
         # Parse pidstat output
         # Format: %UID %USER %PID %usr %system %guest %wait %CPU %MEM VSIZE RSS Command
-        # We need to extract: %CPU, %MEM, VSIZE, RSS, and calculate CPU_TIME, PAGE_FAULTS
         
         CPU_PERCENT=$(echo $PIDSTAT_OUT | awk '{print $9}')
         MEM_PERCENT=$(echo $PIDSTAT_OUT | awk '{print $10}')
@@ -262,46 +305,14 @@ while true; do
             TOTAL_FAULTS="N/A"
         fi
 
-        # 4. Capture jstat metrics if available
-        if [ $HAS_JSTAT -eq 1 ]; then
-            JSTAT_OUT=$(jstat -gc $PID 2>/dev/null | tail -n 1)
-            
-            if [ -n "$JSTAT_OUT" ]; then
-                EU=$(echo $JSTAT_OUT | awk '{print $6}')
-                EC=$(echo $JSTAT_OUT | awk '{print $5}')
-                OU=$(echo $JSTAT_OUT | awk '{print $8}')
-                OC=$(echo $JSTAT_OUT | awk '{print $7}')
-                MC=$(echo $JSTAT_OUT | awk '{print $9}')
-                MU=$(echo $JSTAT_OUT | awk '{print $10}')
-                YGC=$(echo $JSTAT_OUT | awk '{print $13}')
-                FGC=$(echo $JSTAT_OUT | awk '{print $15}')
-                
-                # Write to CSV with jstat data
-                echo "${TIMESTAMP},${PID},${VSIZE},${RSS},${MEM_PERCENT},${CPU_PERCENT},${CPU_TIME},${TOTAL_FAULTS},${YGC},${FGC},${EU},${EC},${OU},${OC},${MU},${MC}" >> "$CSV_FILE"
-                
-                # Write to formatted log
-                write_log_entry "$TIMESTAMP" "$VSIZE" "$RSS" "$MEM_PERCENT" "$CPU_PERCENT" "$CPU_TIME" "$TOTAL_FAULTS" "$YGC" "$FGC" "$EU" "$EC" "$OU" "$OC" "$MU" "$MC"
-            else
-                # Write to CSV without jstat data
-                echo "${TIMESTAMP},${PID},${VSIZE},${RSS},${MEM_PERCENT},${CPU_PERCENT},${CPU_TIME},${TOTAL_FAULTS}" >> "$CSV_FILE"
-                
-                # Write to formatted log
-                write_log_entry "$TIMESTAMP" "$VSIZE" "$RSS" "$MEM_PERCENT" "$CPU_PERCENT" "$CPU_TIME" "$TOTAL_FAULTS" "N/A" "N/A" "N/A" "N/A" "N/A" "N/A" "N/A" "N/A"
-            fi
-        else
-            # Write to CSV without jstat data
-            echo "${TIMESTAMP},${PID},${VSIZE},${RSS},${MEM_PERCENT},${CPU_PERCENT},${CPU_TIME},${TOTAL_FAULTS}" >> "$CSV_FILE"
-            
-            # Write to formatted log
-            write_log_entry "$TIMESTAMP" "$VSIZE" "$RSS" "$MEM_PERCENT" "$CPU_PERCENT" "$CPU_TIME" "$TOTAL_FAULTS" "N/A" "N/A" "N/A" "N/A" "N/A" "N/A" "N/A" "N/A"
-        fi
+        # Write to CSV
+        echo "${TIMESTAMP},${PID},${VSIZE},${RSS},${MEM_PERCENT},${CPU_PERCENT},${CPU_TIME},${TOTAL_FAULTS}" >> "$CSV_FILE"
+        
+        # Write to formatted log
+        write_log_entry "$TIMESTAMP" "$VSIZE" "$RSS" "$MEM_PERCENT" "$CPU_PERCENT" "$CPU_TIME" "$TOTAL_FAULTS"
     else
         echo "Error: Failed to retrieve pidstat data for PID $PID"
-        if [ $HAS_JSTAT -eq 1 ]; then
-            echo "${TIMESTAMP},${PID},N/A,N/A,N/A,N/A,N/A,N/A,N/A,N/A,N/A,N/A,N/A,N/A,N/A,N/A" >> "$CSV_FILE"
-        else
-            echo "${TIMESTAMP},${PID},N/A,N/A,N/A,N/A,N/A,N/A" >> "$CSV_FILE"
-        fi
+        echo "${TIMESTAMP},${PID},N/A,N/A,N/A,N/A,N/A,N/A" >> "$CSV_FILE"
     fi
 
     sleep $INTERVAL
