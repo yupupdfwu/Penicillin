@@ -22,27 +22,27 @@ USAGE:
     $0 [OPTIONS] <PID>
 
 REQUIRED:
-    <PID>                     Process ID of Java application to monitor
+    <PID>                              Process ID of Java application to monitor
 
 OPTIONS:
-    -i, --interval SECONDS    Sampling interval in seconds (default: 5)
-    -o, --output DIR          Output directory (default: ./memory_monitor_logs)
-    -r, --rotation HOURS      Log rotation interval in hours (default: 12)
-    -d, --retention DAYS      Log retention in days (default: 7)
-    -h, --help               Display this help message
+    --interval SECONDS                 Sampling interval in seconds (default: 5)
+    --logs_folder DIR                  Output directory (default: ./memory_monitor_logs)
+    --logs_rotation_hours HOURS        Log rotation interval in hours (default: 12)
+    --logs_retention_days DAYS         Log retention in days (default: 7)
+    -h, --help                         Display this help message
 
 EXAMPLES:
     # Monitor PID 12345 with default settings
     $0 12345
 
     # Monitor PID 12345 with 10-second interval and custom output directory
-    $0 -i 10 -o ./my_logs 12345
+    $0 --interval 10 --logs_folder ./my_logs 12345
 
     # Monitor with 6-hour rotation and 14-day retention
-    $0 -r 6 -d 14 12345
+    $0 --logs_rotation_hours 6 --logs_retention_days 14 12345
 
     # Monitor with all custom settings
-    $0 -i 10 -o ./my_logs -r 6 -d 14 12345
+    $0 --interval 10 --logs_folder ./my_logs --logs_rotation_hours 6 --logs_retention_days 14 12345
 
 ENVIRONMENT VARIABLES:
     You can also set these environment variables before running:
@@ -88,19 +88,19 @@ while [[ $# -gt 0 ]]; do
             show_help
             exit 0
             ;;
-        -i|--interval)
+        --interval)
             INTERVAL="$2"
             shift 2
             ;;
-        -o|--output)
+        --logs_folder)
             OUTPUT_DIR="$2"
             shift 2
             ;;
-        -r|--rotation)
+        --logs_rotation_hours)
             LOG_ROTATION_HOURS="$2"
             shift 2
             ;;
-        -d|--retention)
+        --logs_retention_days)
             LOG_RETENTION_DAYS="$2"
             shift 2
             ;;
