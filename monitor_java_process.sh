@@ -4,7 +4,7 @@
 # Java Process Monitor Script
 # Description: Monitor Java process CPU, Memory, and OOM-related metrics
 # Author: System Monitor
-# Version: 1.0
+# Version: 1.1
 ################################################################################
 
 set -e
@@ -33,13 +33,13 @@ Required:
 Optional:
   -i, --interval <seconds>       Monitoring interval in seconds (default: 60)
   -o, --output-folder <path>     Output folder for CSV files (default: ./java_monitor_logs)
-  -h, --output-rotate-hours <n>  CSV rotation interval in hours (default: 24)
+  -r, --output-rotate-hours <n>  CSV rotation interval in hours (default: 24)
   -d, --output-purge-days <n>    Purge CSV files older than N days (default: 7)
-  --help                         Display this help message
+  -h, --help                     Display this help message
 
 Examples:
   $0 -p 12345
-  $0 -p 12345 -i 30 -o /var/log/java_monitor -h 12 -d 14
+  $0 -p 12345 -i 30 -o /var/log/java_monitor -r 12 -d 14
   $0 --pid 12345 --interval 120 --output-folder /tmp/logs
 
 EOF
@@ -64,7 +64,7 @@ parse_arguments() {
                 OUTPUT_FOLDER="$2"
                 shift 2
                 ;;
-            -h|--output-rotate-hours)
+            -r|--output-rotate-hours)
                 ROTATE_HOURS="$2"
                 shift 2
                 ;;
@@ -72,7 +72,7 @@ parse_arguments() {
                 PURGE_DAYS="$2"
                 shift 2
                 ;;
-            --help)
+            -h|--help)
                 usage
                 ;;
             *)
@@ -252,8 +252,8 @@ get_java_heap_info() {
             local ou=$(echo "$jstat_output" | awk '{print $8}')  # Old space used (KB)
             local oc=$(echo "$jstat_output" | awk '{print $7}')  # Old space capacity (KB)
             # Convert to MB
-            local heap_used_mb=$(echo "scale=2; $ou / 1024" | bc)
-            local heap_max_mb=$(echo "scale=2; $oc / 1024" | bc)
+            local heap_used_mb=$(echo "scale=2; $ou / 1024" | bc 2>/dev/null || echo "0")
+            local heap_max_mb=$(echo "scale=2; $oc / 1024" | bc 2>/dev/null || echo "0")
             echo "$heap_max_mb $heap_used_mb"
         else
             echo "0 0"
@@ -283,12 +283,20 @@ calculate_oom_likelihood() {
     local heap_percent="$2"
     local oom_score=0
     
+    # Validate inputs
+    if [[ -z "$mem_percent" ]] || [[ -z "$heap_percent" ]]; then
+        echo "0"
+        return
+    fi
+    
     # Calculate OOM likelihood based on memory percentage
     # Score range: 0-100
-    oom_score=$(echo "scale=0; $mem_percent * 0.6 + $heap_percent * 0.4" | bc)
+    oom_score=$(echo "scale=0; $mem_percent * 0.6 + $heap_percent * 0.4" | bc 2>/dev/null || echo "0")
     
-    # Cap score at 100
-    if [[ $oom_score -gt 100 ]]; then
+    # Convert to integer and cap score at 100
+    oom_score=$(printf "%.0f" "$oom_score" 2>/dev/null || echo "0")
+    
+    if (( oom_score > 100 )); then
         oom_score=100
     fi
     
@@ -315,8 +323,8 @@ collect_and_log_metrics() {
     local rss_kb=$(echo "$memory_info" | awk '{print $1}')
     local vsz_kb=$(echo "$memory_info" | awk '{print $2}')
     local mem_percent=$(echo "$memory_info" | awk '{print $3}')
-    local rss_mb=$(echo "scale=2; $rss_kb / 1024" | bc)
-    local vsz_mb=$(echo "scale=2; $vsz_kb / 1024" | bc)
+    local rss_mb=$(echo "scale=2; $rss_kb / 1024" | bc 2>/dev/null || echo "0")
+    local vsz_mb=$(echo "scale=2; $vsz_kb / 1024" | bc 2>/dev/null || echo "0")
     
     local thread_count=$(get_thread_count)
     local fd_count=$(get_fd_count)
@@ -326,8 +334,8 @@ collect_and_log_metrics() {
     local heap_used_mb=$(echo "$heap_info" | awk '{print $2}')
     
     local heap_percent=0
-    if (( $(echo "$heap_max_mb > 0" | bc -l) )); then
-        heap_percent=$(echo "scale=2; $heap_used_mb / $heap_max_mb * 100" | bc)
+    if (( $(echo "$heap_max_mb > 0" | bc -l 2>/dev/null || echo "0") )); then
+        heap_percent=$(echo "scale=2; $heap_used_mb / $heap_max_mb * 100" | bc 2>/dev/null || echo "0")
     fi
     
     local process_status=$(get_process_status)
@@ -348,13 +356,17 @@ purge_old_csv_files() {
         return
     fi
     
-    local purge_timestamp=$(date -d "$PURGE_DAYS days ago" +%s 2>/dev/null || date -v-${PURGE_DAYS}d +%s)
+    local purge_timestamp=$(date -d "$PURGE_DAYS days ago" +%s 2>/dev/null || date -v-${PURGE_DAYS}d +%s 2>/dev/null || echo "0")
+    
+    if [[ "$purge_timestamp" == "0" ]]; then
+        return
+    fi
     
     # Find and delete files older than PURGE_DAYS
     find "$OUTPUT_FOLDER" -name "java_monitor_${TARGET_PID}_*.csv" -type f | while read -r file; do
-        local file_timestamp=$(stat -c %Y "$file" 2>/dev/null || stat -f %m "$file")
+        local file_timestamp=$(stat -c %Y "$file" 2>/dev/null || stat -f %m "$file" 2>/dev/null || echo "0")
         
-        if [[ $file_timestamp -lt $purge_timestamp ]]; then
+        if [[ "$file_timestamp" != "0" ]] && [[ $file_timestamp -lt $purge_timestamp ]]; then
             rm -f "$file"
             echo "[INFO] Purged old CSV file: $file"
         fi
